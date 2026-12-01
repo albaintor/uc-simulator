@@ -1045,7 +1045,9 @@ class RemoteInterface(tk.Tk):
         combo.set(selector.current_option)
         self.update()
 
-    def set_number(self, entity_id: str, number: NumberEntity) -> None:
+    def set_number(
+        self, entity_id: str, number: NumberEntity, *, value_confirmed: bool = False
+    ) -> None:
         """Create or refresh the simulator controls for a number entity."""
         widgets = self._numbers.get(entity_id)
         if widgets is None:
@@ -1109,6 +1111,8 @@ class RemoteInterface(tk.Tk):
                 "step": step_var,
                 "duration": duration_var,
                 "duration_entry": duration_entry,
+                "pending": False,
+                "pending_after_id": None,
                 "decrement": decrement_button,
                 "set": set_button,
                 "increment": increment_button,
@@ -1125,10 +1129,55 @@ class RemoteInterface(tk.Tk):
             )
         )
         widgets["state"].configure(text=number.state)
+        if value_confirmed and widgets["pending"]:
+            after_id = widgets["pending_after_id"]
+            if after_id is not None:
+                self.after_cancel(after_id)
+            widgets["pending"] = False
+            widgets["pending_after_id"] = None
         widgets["decrement"].configure(text=f"- {number.step:g}")
         widgets["increment"].configure(text=f"+ {number.step:g}")
         widgets["duration_entry"].configure(state="normal" if number.supports_transition else "disabled")
         if widgets["entry"].focus_get() is not widgets["entry"]:
+            widgets["value"].set(number.format_value() if number.value is not None else "")
+        self.update()
+
+    def _start_number_pending(self, entity_id: str) -> None:
+        """Start the Remote-like confirmation timeout for an optimistic set_value."""
+        widgets = self._numbers.get(entity_id)
+        if widgets is None:
+            return
+        after_id = widgets["pending_after_id"]
+        if after_id is not None:
+            self.after_cancel(after_id)
+        widgets["pending"] = True
+        widgets["pending_after_id"] = self.after(
+            3000, lambda eid=entity_id: self._expire_number_pending(eid)
+        )
+
+    def _expire_number_pending(self, entity_id: str) -> None:
+        """Revert an unconfirmed readable value after the Remote's confirmation window."""
+        widgets = self._numbers.get(entity_id)
+        number = self._worker._numbers.get(entity_id) if self._worker else None
+        if widgets is None or number is None or not widgets["pending"]:
+            return
+        widgets["pending"] = False
+        widgets["pending_after_id"] = None
+        widgets["value"].set(number.format_value() if number.value is not None else "")
+        self.update()
+
+    def _cancel_number_pending(self, entity_id: str) -> None:
+        """Cancel an optimistic value when the command is rejected."""
+        widgets = self._numbers.get(entity_id)
+        number = self._worker._numbers.get(entity_id) if self._worker else None
+        if widgets is None or not widgets["pending"]:
+            return
+        after_id = widgets["pending_after_id"]
+        if after_id is not None:
+            self.after_cancel(after_id)
+        widgets["pending"] = False
+        widgets["pending_after_id"] = None
+        if number is not None:
             widgets["value"].set(number.format_value() if number.value is not None else "")
         self.update()
 
@@ -1183,8 +1232,11 @@ class RemoteInterface(tk.Tk):
                     if number.maximum is not None:
                         next_value = min(number.maximum, next_value)
                     next_value = float(f"{next_value:.15g}")
+            optimistic_value = value if number.readable and cmd_id == "set_value" else None
+            if optimistic_value is not None:
+                self._start_number_pending(entity_id)
             asyncio.run_coroutine_threadsafe(
-                self.send_number_command(command, number, next_value),
+                self.send_number_command(command, number, next_value, optimistic_value),
                 self._worker._loop,
             )
         except (TypeError, ValueError) as ex:
@@ -1194,11 +1246,17 @@ class RemoteInterface(tk.Tk):
             _LOG.exception("Number command error %s", ex)
 
     async def send_number_command(
-        self, command: dict[str, Any], number: NumberEntity, next_value: float | None
+        self,
+        command: dict[str, Any],
+        number: NumberEntity,
+        next_value: float | None,
+        optimistic_value: float | None,
     ) -> None:
-        """Send a number command and retain optimistic values for write-only entities."""
+        """Send a number command and manage readable/write-only optimistic values."""
         result = await self.send_command(command)
         if result is None or result.get("code") != 200:
+            if optimistic_value is not None:
+                self._ui_queue.put(lambda eid=number.entity_id: self._cancel_number_pending(eid))
             return
         if not number.readable and next_value is not None:
             number.set_local_value(next_value)
@@ -1894,8 +1952,11 @@ class WorkerThread(threading.Thread):
         if updated_data.get("entity_type", "") == "number" and entity_id in self._numbers:
             number = self._numbers[entity_id]
             number.update_attributes(attributes)
+            value_confirmed = "value" in attributes and number.readable
             self._interface._ui_queue.put(
-                lambda eid=entity_id, current=number: self._interface.set_number(eid, current)
+                lambda eid=entity_id, current=number, confirmed=value_confirmed: self._interface.set_number(
+                    eid, current, value_confirmed=confirmed
+                )
             )
             return
 
