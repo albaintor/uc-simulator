@@ -88,6 +88,19 @@ class NumberEntityTests(unittest.TestCase):
         entity.update_attributes({"value": 0.123456})
         self.assertEqual(entity.format_value(), "0.123456")
 
+    def test_remote_user_overrides_are_not_driver_options(self):
+        definition = self.definition | {
+            "options": {
+                "min": 0,
+                "max": 100,
+                "step": 1,
+                "user": {"decimals": 2, "display_mode": "stepper"},
+            }
+        }
+        entity = NumberEntity.from_definition(definition)
+        self.assertIsNone(entity.decimals)
+        self.assertEqual(entity.display_mode, "auto")
+
     def test_options_must_be_an_object_and_features_must_be_strings(self):
         with self.assertRaises(ValueError):
             NumberEntity.from_definition(self.definition | {"options": []})
