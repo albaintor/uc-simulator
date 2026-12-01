@@ -2,10 +2,10 @@
 
 This project is a UI simulator tool that reproduces the behaviour of the remote with websocket requests between the UC Remote and the integration drivers : it acts like a remote and lets
 - Launch and simulate the setup flow and fill in the input fields to configure the device(s) and entities exposed by an integration driver
-- Extract for each configured devices its entities, including : media players, sensors, selects (dropdown entities)
-- Update entities in realtime : media player (title, artwork, position...), sensor and select values
+- Extract for each configured devices its entities, including : media players, sensors, selects (dropdown entities) and number entities
+- Update entities in realtime : media player (title, artwork, position...), sensor, select and number values
 - Select one of the exposed media players if multiple devices are configured
-- Sends any media player command
+- Sends media player and number entity commands (set value, increment and decrement)
 - Handles media browsing and search media with pagination
 
 Just run your integration driver (can be locally on your computer)
