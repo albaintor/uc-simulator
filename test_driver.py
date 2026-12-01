@@ -1200,7 +1200,7 @@ class RemoteInterface(tk.Tk):
         if result is None or result.get("code") != 200:
             return
         if not number.readable and next_value is not None:
-            number.update_attributes({"value": next_value})
+            number.set_local_value(next_value)
             self._ui_queue.put(
                 lambda eid=number.entity_id, current=number: self.set_number(eid, current)
             )
