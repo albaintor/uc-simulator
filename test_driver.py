@@ -363,6 +363,7 @@ class RemoteWebsocket:
                         "switch",
                         "ir_emitter",
                         "voice_assistant",
+                        "webview",
                     ],
                 }
             )
