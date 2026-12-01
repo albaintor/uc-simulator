@@ -32,6 +32,8 @@ from typing import Any, Callable
 
 import aiohttp
 
+from number_entity import NumberEntity, build_number_command
+
 sys.path.insert(1, "src")
 import requests
 from aiohttp import ClientSession, ClientWebSocketResponse, WSMsgType
@@ -354,6 +356,7 @@ class RemoteWebsocket:
                         "climate",
                         "light",
                         "media_player",
+                        "number",
                         "remote",
                         "select",
                         "sensor",
@@ -377,7 +380,7 @@ class RemoteWebsocket:
                         "device_name": "Remote 3",
                         "hostname": "Remote3-aabbccdd.local",
                         "model": "UCR3",
-                        "os": "2.8.3",
+                        "os": "2.14.0",
                         "ui": "0.69.1",
                     },
                 }
@@ -751,6 +754,7 @@ class RemoteInterface(tk.Tk):
         self._row += 1
         self._sensors: dict[str, ttk.Label] = {}
         self._selectors: dict[str, ttk.Combobox] = {}
+        self._numbers: dict[str, dict[str, Any]] = {}
         self._info_label = ttk.Label(self._left_frame, text="")
         self._info_label.grid(row=self._row, column=0, columnspan=3)
         self._row += 1
@@ -1039,6 +1043,100 @@ class RemoteInterface(tk.Tk):
         combo["values"] = selector.options
         combo.set(selector.current_option)
         self.update()
+
+    def set_number(self, entity_id: str, number: NumberEntity) -> None:
+        """Create or refresh the simulator controls for a number entity."""
+        widgets = self._numbers.get(entity_id)
+        if widgets is None:
+            name_label = ttk.Label(self._left_frame, text=number.name, justify="left", anchor="w")
+            name_label.grid(row=self._row, column=0, sticky="we")
+            value_var = tk.StringVar()
+            value_entry = ttk.Entry(self._left_frame, textvariable=value_var, width=12)
+            value_entry.grid(row=self._row, column=1, sticky="we")
+            unit_label = ttk.Label(self._left_frame, text=number.unit)
+            unit_label.grid(row=self._row, column=2, sticky="w")
+            self._row += 1
+
+            decrement_button = ttk.Button(
+                self._left_frame,
+                text=f"- {number.step:g}",
+                command=lambda eid=entity_id: self.number_command(eid, "decrement"),
+            )
+            decrement_button.grid(row=self._row, column=0, sticky="we")
+            set_button = ttk.Button(
+                self._left_frame,
+                text="Set",
+                command=lambda eid=entity_id: self.number_command(eid, "set_value"),
+            )
+            set_button.grid(row=self._row, column=1, sticky="we")
+            increment_button = ttk.Button(
+                self._left_frame,
+                text=f"+ {number.step:g}",
+                command=lambda eid=entity_id: self.number_command(eid, "increment"),
+            )
+            increment_button.grid(row=self._row, column=2, sticky="we")
+            self._row += 1
+            state_label = ttk.Label(self._left_frame, text="")
+            state_label.grid(row=self._row, column=0, columnspan=3, sticky="w")
+            self._row += 1
+            value_entry.bind(
+                "<Return>",
+                lambda event, eid=entity_id: self.number_command(eid, "set_value"),
+            )
+            widgets = {
+                "name": name_label,
+                "value": value_var,
+                "entry": value_entry,
+                "unit": unit_label,
+                "state": state_label,
+                "decrement": decrement_button,
+                "set": set_button,
+                "increment": increment_button,
+            }
+            self._numbers[entity_id] = widgets
+
+        widgets["name"].configure(text=number.name)
+        widgets["unit"].configure(text=number.unit)
+        widgets["state"].configure(text=number.state)
+        widgets["decrement"].configure(text=f"- {number.step:g}")
+        widgets["increment"].configure(text=f"+ {number.step:g}")
+        if number.value is not None:
+            widgets["value"].set(number.format_value())
+        elif widgets["entry"].focus_get() is not widgets["entry"]:
+            widgets["value"].set("")
+        self.update()
+
+    def number_command(self, entity_id: str, cmd_id: str) -> None:
+        """Send a number entity command from the simulator UI."""
+        if self._worker is None:
+            _LOG.error("Number command requested without a worker")
+            return
+        number = self._worker._numbers.get(entity_id)
+        widgets = self._numbers.get(entity_id)
+        if number is None or widgets is None:
+            _LOG.error("Number entity %s is not available", entity_id)
+            return
+
+        try:
+            value = None
+            if cmd_id == "set_value":
+                raw_value = widgets["value"].get().strip()
+                if not raw_value:
+                    raise ValueError("Enter a numeric value")
+                value = float(raw_value)
+            command = build_number_command(
+                entity_id,
+                cmd_id,
+                value=value,
+                minimum=number.minimum,
+                maximum=number.maximum,
+            )
+            asyncio.run_coroutine_threadsafe(self.send_command(command), self._worker._loop)
+        except (TypeError, ValueError) as ex:
+            self._info_label["text"] = str(ex)
+            self.update()
+        except Exception as ex:
+            _LOG.exception("Number command error %s", ex)
 
     def set_media_players(self, entity_names: list[str]) -> None:
         _LOG.debug("Setting media players list %s", entity_names)
@@ -1586,6 +1684,7 @@ class WorkerThread(threading.Thread):
         self._entity_ids: list[str] = []
         self._sensors: dict[str, dict[str, Any]] = {}
         self._selectors: dict[str, Selector] = {}
+        self._numbers: dict[str, NumberEntity] = {}
         self._entities: list[dict[str, Any]] = []
         self._attributes: dict[str, dict[str, Any]] = {}
         # self.start()
@@ -1724,6 +1823,14 @@ class WorkerThread(threading.Thread):
             )
             return
 
+        if updated_data.get("entity_type", "") == "number" and entity_id in self._numbers:
+            number = self._numbers[entity_id]
+            number.update_attributes(attributes)
+            self._interface._ui_queue.put(
+                lambda eid=entity_id, current=number: self._interface.set_number(eid, current)
+            )
+            return
+
         if updated_data.get("entity_type", "") != "media_player":
             return
         # Find selected media entity and update only this one
@@ -1843,6 +1950,13 @@ class WorkerThread(threading.Thread):
                         name=get_locale(entity["name"]) if get_locale(entity["name"]) else entity_id,
                         current_option="",
                         options=[],
+                    )
+
+                if entity.get("entity_type", "") == "number":
+                    self._numbers[entity_id] = NumberEntity.from_definition(entity)
+                    number = self._numbers[entity_id]
+                    self._interface._ui_queue.put(
+                        lambda eid=entity_id, current=number: self._interface.set_number(eid, current)
                     )
 
             data = await self._ws.subscribe_entities(self._entity_ids)
