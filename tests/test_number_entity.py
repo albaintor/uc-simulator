@@ -137,6 +137,13 @@ class NumberEntityTests(unittest.TestCase):
         self.assertEqual(entity.value, 4)
         self.assertEqual(entity.state, "ON")
 
+    def test_write_only_entity_can_update_local_value_after_successful_command(self):
+        entity = NumberEntity.from_definition(self.definition | {"options": {"readable": False}})
+        entity.set_local_value(5.5)
+        self.assertEqual(entity.value, 5.5)
+        with self.assertRaises(ValueError):
+            entity.set_local_value(11)
+
     def test_value_format_uses_inferred_precision(self):
         entity = NumberEntity.from_definition(
             {"entity_id": "counter", "name": {"en": "Counter"}, "options": {"step": 0.25}}
