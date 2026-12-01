@@ -90,6 +90,13 @@ class NumberEntityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             NumberEntity.from_definition(self.definition | {"features": [None]})
 
+    def test_attributes_must_be_objects(self):
+        with self.assertRaises(ValueError):
+            NumberEntity.from_definition(self.definition | {"attributes": []})
+        entity = NumberEntity.from_definition(self.definition)
+        with self.assertRaises(ValueError):
+            entity.update_attributes([])
+
     def test_display_mode_resolution(self):
         bounded = NumberEntity.from_definition(self.definition)
         self.assertEqual(bounded.effective_display_mode, "slider")
