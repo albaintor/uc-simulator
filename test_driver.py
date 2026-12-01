@@ -1100,10 +1100,8 @@ class RemoteInterface(tk.Tk):
         widgets["state"].configure(text=number.state)
         widgets["decrement"].configure(text=f"- {number.step:g}")
         widgets["increment"].configure(text=f"+ {number.step:g}")
-        if number.value is not None:
-            widgets["value"].set(number.format_value())
-        elif widgets["entry"].focus_get() is not widgets["entry"]:
-            widgets["value"].set("")
+        if widgets["entry"].focus_get() is not widgets["entry"]:
+            widgets["value"].set(number.format_value() if number.value is not None else "")
         self.update()
 
     def number_command(self, entity_id: str, cmd_id: str) -> None:
@@ -1131,12 +1129,40 @@ class RemoteInterface(tk.Tk):
                 minimum=number.minimum,
                 maximum=number.maximum,
             )
-            asyncio.run_coroutine_threadsafe(self.send_command(command), self._worker._loop)
+            next_value = None
+            if not number.readable:
+                if cmd_id == "set_value":
+                    next_value = value
+                elif number.value is not None:
+                    delta = number.step
+                    next_value = number.value + delta if cmd_id == "increment" else number.value - delta
+                    if number.minimum is not None:
+                        next_value = max(number.minimum, next_value)
+                    if number.maximum is not None:
+                        next_value = min(number.maximum, next_value)
+                    next_value = float(f"{next_value:.15g}")
+            asyncio.run_coroutine_threadsafe(
+                self.send_number_command(command, number, next_value),
+                self._worker._loop,
+            )
         except (TypeError, ValueError) as ex:
             self._info_label["text"] = str(ex)
             self.update()
         except Exception as ex:
             _LOG.exception("Number command error %s", ex)
+
+    async def send_number_command(
+        self, command: dict[str, Any], number: NumberEntity, next_value: float | None
+    ) -> None:
+        """Send a number command and retain optimistic values for write-only entities."""
+        result = await self.send_command(command)
+        if result is None or result.get("code") != 200:
+            return
+        if not number.readable and next_value is not None:
+            number.update_attributes({"value": next_value})
+            self._ui_queue.put(
+                lambda eid=number.entity_id, current=number: self.set_number(eid, current)
+            )
 
     def set_media_players(self, entity_names: list[str]) -> None:
         _LOG.debug("Setting media players list %s", entity_names)
