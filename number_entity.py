@@ -1,8 +1,29 @@
 """Number entity model and protocol helpers for the UC simulator."""
 
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import math
 from typing import Any
+
+
+MINIMUM_STEP = 0.000001
+MAX_DECIMALS = 6
+
+DEVICE_CLASS_UNITS = {
+    "audio_level": "dB",
+    "battery": "%",
+    "current": "A",
+    "duration": "s",
+    "energy": "kWh",
+    "humidity": "%",
+    "illuminance": "lx",
+    "power": "W",
+    "temperature": "°C",
+    "voltage": "V",
+}
+VALID_STATES = {"ON", "UNAVAILABLE", "UNKNOWN"}
+VALID_FEATURES = {"value", "transition"}
+VALID_DISPLAY_MODES = {"auto", "slider", "stepper"}
 
 
 @dataclass
@@ -19,42 +40,148 @@ class NumberEntity:
     readable: bool = True
     value: float | None = None
     state: str = "ON"
+    device_class: str | None = None
+    features: tuple[str, ...] = ("value",)
+    display_mode: str = "auto"
+    icon: str | None = None
+    description: str | None = None
+    area: str | None = None
 
     @classmethod
     def from_definition(cls, entity: dict[str, Any]) -> "NumberEntity":
-        """Create a number entity from its available-entities definition."""
-        options = entity.get("options") or {}
-        step = float(options.get("step", 1))
-        if not math.isfinite(step) or step <= 0:
-            raise ValueError("Number entity step must be a finite value greater than zero")
+        """Create and validate a number entity from its available-entities definition."""
+        if entity.get("entity_type", "number") != "number":
+            raise ValueError("Entity definition must have entity_type 'number'")
+        entity_id = entity.get("entity_id")
+        if not isinstance(entity_id, str) or not entity_id:
+            raise ValueError("Number entity requires a non-empty entity_id")
 
-        minimum = options.get("min", 0)
-        maximum = options.get("max", 100)
-        return cls(
-            entity_id=entity["entity_id"],
-            name=_localized_name(entity.get("name", {})) or entity["entity_id"],
-            minimum=None if minimum is None else float(minimum),
-            maximum=None if maximum is None else float(maximum),
+        options = entity.get("options") or {}
+        if not isinstance(options, dict):
+            raise ValueError("Number entity options must be an object")
+
+        device_class = entity.get("device_class")
+        if device_class is not None and device_class not in DEVICE_CLASS_UNITS:
+            raise ValueError(f"Unsupported number device class: {device_class}")
+
+        minimum = _optional_number(options.get("min", 0), "min")
+        maximum = _optional_number(options.get("max", 100), "max")
+        if minimum is not None and maximum is not None and minimum > maximum:
+            raise ValueError("Number entity min must not be greater than max")
+
+        step = _finite_number(options.get("step", 1), "step")
+        if step < MINIMUM_STEP:
+            raise ValueError(f"Number entity step must be at least {MINIMUM_STEP:g}")
+
+        decimals = options.get("decimals")
+        if decimals is not None:
+            if isinstance(decimals, bool) or not isinstance(decimals, int) or not 0 <= decimals <= MAX_DECIMALS:
+                raise ValueError(f"Number entity decimals must be an integer from 0 to {MAX_DECIMALS}")
+
+        display_mode = options.get("display_mode", "auto")
+        if display_mode not in VALID_DISPLAY_MODES:
+            raise ValueError(f"Unsupported number display_mode: {display_mode}")
+
+        readable = options.get("readable", True)
+        if not isinstance(readable, bool):
+            raise ValueError("Number entity readable option must be a boolean")
+
+        features = entity.get("features") or []
+        if not isinstance(features, list):
+            raise ValueError("Number entity features must be a list")
+        unknown_features = set(features) - VALID_FEATURES
+        if unknown_features:
+            raise ValueError(f"Unsupported number entity features: {', '.join(sorted(unknown_features))}")
+        normalized_features = tuple(dict.fromkeys(["value", *features]))
+
+        name = _localized_name(entity.get("name")) or entity_id
+        unit = options.get("unit")
+        if unit is None:
+            unit = DEVICE_CLASS_UNITS.get(device_class, "")
+        if not isinstance(unit, str):
+            raise ValueError("Number entity unit option must be text")
+
+        result = cls(
+            entity_id=entity_id,
+            name=name,
+            minimum=minimum,
+            maximum=maximum,
             step=step,
-            decimals=options.get("decimals"),
-            unit=options.get("unit", ""),
-            readable=options.get("readable", True),
+            decimals=decimals,
+            unit=unit,
+            readable=readable,
+            device_class=device_class,
+            features=normalized_features,
+            display_mode=display_mode,
+            icon=entity.get("icon"),
+            description=_localized_name(entity.get("description")) if isinstance(entity.get("description"), dict) else entity.get("description"),
+            area=entity.get("area"),
         )
+        if entity.get("attributes"):
+            result.update_attributes(entity["attributes"])
+        return result
+
+    @property
+    def supports_transition(self) -> bool:
+        """Whether the entity advertises the optional transition feature."""
+        return "transition" in self.features
+
+    @property
+    def effective_display_mode(self) -> str:
+        """Resolve the display_mode hint to the Remote's default slider/stepper choice."""
+        if self.display_mode != "auto":
+            if self.display_mode == "slider" and (self.minimum is None or self.maximum is None):
+                return "stepper"
+            return self.display_mode
+        if self.minimum is None or self.maximum is None:
+            return "stepper"
+        positions = (self.maximum - self.minimum) / self.step
+        return "slider" if positions <= 256 else "stepper"
+
+    def update_definition(self, entity: dict[str, Any]) -> None:
+        """Apply a complete entity_available definition while preserving runtime state."""
+        if entity.get("entity_id") != self.entity_id or entity.get("entity_type", "number") != "number":
+            raise ValueError("Updated number definition must retain its entity_id and entity_type")
+        updated = self.from_definition(entity)
+        current_value, current_state = self.value, self.state
+        self.minimum = updated.minimum
+        self.maximum = updated.maximum
+        self.step = updated.step
+        self.decimals = updated.decimals
+        self.unit = updated.unit
+        self.readable = updated.readable
+        self.device_class = updated.device_class
+        self.features = updated.features
+        self.display_mode = updated.display_mode
+        self.name = updated.name
+        self.icon = updated.icon
+        self.description = updated.description
+        self.area = updated.area
+        self.value, self.state = current_value, current_state
+        if entity.get("attributes"):
+            self.update_attributes(entity["attributes"])
 
     def update_attributes(self, attributes: dict[str, Any]) -> None:
-        """Apply a number entity_change payload to the current state."""
-        if "value" in attributes:
-            value = attributes["value"]
-            if value is not None:
-                value = float(value)
-                if not math.isfinite(value):
-                    raise ValueError("Number entity value must be finite")
-            self.value = value
+        """Apply number entity_change attributes, validating the UC state and value."""
         if "state" in attributes:
-            self.state = attributes["state"]
+            state = attributes["state"]
+            if state not in VALID_STATES:
+                raise ValueError(f"Unsupported number entity state: {state}")
+            self.state = state
+        if "value" in attributes and self.readable:
+            value = attributes["value"]
+            if value is None:
+                self.value = None
+            else:
+                numeric_value = _finite_number(value, "value")
+                if self.minimum is not None and numeric_value < self.minimum:
+                    raise ValueError(f"Number entity value {numeric_value} is below minimum {self.minimum}")
+                if self.maximum is not None and numeric_value > self.maximum:
+                    raise ValueError(f"Number entity value {numeric_value} is above maximum {self.maximum}")
+                self.value = numeric_value
 
     def format_value(self) -> str:
-        """Format the current value using the configured or inferred precision."""
+        """Format the current value using configured or inferred precision."""
         if self.value is None:
             return "Unavailable" if self.state == "UNAVAILABLE" else "—"
         decimals = self.decimals
@@ -66,22 +193,42 @@ class NumberEntity:
         return f"{self.value:.{decimals}f}"
 
 
-def _localized_name(name: dict[str, str]) -> str | None:
+def _localized_name(name: Any) -> str | None:
     """Return an English name when available, otherwise the first translation."""
-    if not name:
+    if isinstance(name, str):
+        return name or None
+    if not isinstance(name, dict) or not name:
         return None
-    if "en" in name:
+    if name.get("en"):
         return name["en"]
     for language, value in name.items():
-        if language.startswith("en_"):
+        if language.startswith("en_") and value:
             return value
-    return next(iter(name.values()), None)
+    return next((value for value in name.values() if value), None)
+
+
+def _finite_number(value: Any, field: str) -> float:
+    """Convert a numeric value to a finite float, rejecting booleans and strings."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Number entity {field} must be numeric")
+    numeric = float(value)
+    if not math.isfinite(numeric):
+        raise ValueError(f"Number entity {field} must be finite")
+    return numeric
+
+
+def _optional_number(value: Any, field: str) -> float | None:
+    """Validate an optional numeric bound."""
+    return None if value is None else _finite_number(value, field)
 
 
 def _decimal_places(value: float) -> int:
-    """Return the number of decimal places represented by a numeric option."""
-    text = f"{value:.12f}".rstrip("0").rstrip(".")
-    return len(text.partition(".")[2])
+    """Return the decimal precision represented by a numeric option."""
+    try:
+        exponent = Decimal(str(value)).normalize().as_tuple().exponent
+        return min(MAX_DECIMALS, max(0, -exponent))
+    except (InvalidOperation, ValueError):
+        return 0
 
 
 def build_number_command(
@@ -90,10 +237,14 @@ def build_number_command(
     *,
     value: float | int | None = None,
     step: float | int | None = None,
+    duration: int | None = None,
     minimum: float | None = None,
     maximum: float | None = None,
+    supports_transition: bool = False,
 ) -> dict[str, Any]:
-    """Build and validate an entity_command payload for a number entity."""
+    """Build and validate an entity_command payload for a UC number entity."""
+    if not isinstance(entity_id, str) or not entity_id:
+        raise ValueError("Number command requires a non-empty entity_id")
     if cmd_id not in {"set_value", "increment", "decrement"}:
         raise ValueError(f"Unsupported number command: {cmd_id}")
 
@@ -102,23 +253,30 @@ def build_number_command(
         "entity_id": entity_id,
         "entity_type": "number",
     }
-    params: dict[str, float] = {}
+    params: dict[str, float | int] = {}
     if cmd_id == "set_value":
         if value is None:
             raise ValueError("set_value requires a value")
-        numeric_value = float(value)
-        if not math.isfinite(numeric_value):
-            raise ValueError("Number entity value must be finite")
+        numeric_value = _finite_number(value, "command value")
         if minimum is not None and numeric_value < minimum:
             raise ValueError(f"Value {numeric_value} is below minimum {minimum}")
         if maximum is not None and numeric_value > maximum:
             raise ValueError(f"Value {numeric_value} is above maximum {maximum}")
         params["value"] = numeric_value
-    elif step is not None:
-        numeric_step = float(step)
-        if not math.isfinite(numeric_step) or numeric_step <= 0:
-            raise ValueError("Command step must be a finite value greater than zero")
-        params["step"] = numeric_step
+        if duration is not None:
+            if not supports_transition:
+                raise ValueError("duration requires the number entity transition feature")
+            if isinstance(duration, bool) or not isinstance(duration, int) or duration < 0:
+                raise ValueError("Transition duration must be a non-negative integer in milliseconds")
+            params["duration"] = duration
+    else:
+        if duration is not None:
+            raise ValueError("duration is only valid for set_value")
+        if step is not None:
+            numeric_step = _finite_number(step, "command step")
+            if numeric_step <= 0:
+                raise ValueError("Command step must be greater than zero")
+            params["step"] = numeric_step
 
     if params:
         command["params"] = params
