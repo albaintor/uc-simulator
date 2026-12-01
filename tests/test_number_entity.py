@@ -69,9 +69,7 @@ class NumberEntityTests(unittest.TestCase):
         self.assertEqual(entity.format_value(), "1.50")
 
     def test_set_value_command(self):
-        command = build_number_command(
-            "amp-1_bass", "set_value", value=2.5, minimum=-10, maximum=10
-        )
+        command = build_number_command("amp-1_bass", "set_value", value=2.5, minimum=-10, maximum=10)
         self.assertEqual(
             command,
             {
