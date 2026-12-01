@@ -74,7 +74,11 @@ class NumberEntityTests(unittest.TestCase):
         }
         for device_class, unit in expected_units.items():
             with self.subTest(device_class=device_class):
-                entity = NumberEntity.from_definition(self.definition | {"device_class": device_class})
+                definition = self.definition | {
+                    "device_class": device_class,
+                    "options": {"min": -10, "max": 10, "step": 0.5},
+                }
+                entity = NumberEntity.from_definition(definition)
                 self.assertEqual(entity.unit, unit)
 
     def test_minimum_supported_step_and_precision(self):
