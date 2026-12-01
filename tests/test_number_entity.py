@@ -59,6 +59,37 @@ class NumberEntityTests(unittest.TestCase):
         self.assertEqual(entity.features, ("value", "transition"))
         self.assertTrue(entity.supports_transition)
 
+    def test_all_uc_device_classes_have_the_documented_default_units(self):
+        expected_units = {
+            "audio_level": "dB",
+            "battery": "%",
+            "current": "A",
+            "duration": "s",
+            "energy": "kWh",
+            "humidity": "%",
+            "illuminance": "lx",
+            "power": "W",
+            "temperature": "°C",
+            "voltage": "V",
+        }
+        for device_class, unit in expected_units.items():
+            with self.subTest(device_class=device_class):
+                entity = NumberEntity.from_definition(self.definition | {"device_class": device_class})
+                self.assertEqual(entity.unit, unit)
+
+    def test_minimum_supported_step_and_precision(self):
+        entity = NumberEntity.from_definition(
+            self.definition | {"options": {"min": 0, "max": 1, "step": 0.000001}}
+        )
+        entity.update_attributes({"value": 0.123456})
+        self.assertEqual(entity.format_value(), "0.123456")
+
+    def test_options_must_be_an_object_and_features_must_be_strings(self):
+        with self.assertRaises(ValueError):
+            NumberEntity.from_definition(self.definition | {"options": []})
+        with self.assertRaises(ValueError):
+            NumberEntity.from_definition(self.definition | {"features": [None]})
+
     def test_display_mode_resolution(self):
         bounded = NumberEntity.from_definition(self.definition)
         self.assertEqual(bounded.effective_display_mode, "slider")
