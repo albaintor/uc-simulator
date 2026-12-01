@@ -180,7 +180,9 @@ class NumberEntityTests(unittest.TestCase):
         self.assertEqual(entity.state, "ON")
 
     def test_write_only_entity_can_update_local_value_after_successful_command(self):
-        entity = NumberEntity.from_definition(self.definition | {"options": {"readable": False}})
+        entity = NumberEntity.from_definition(
+            self.definition | {"options": {"min": -10, "max": 10, "readable": False}}
+        )
         entity.set_local_value(5.5)
         self.assertEqual(entity.value, 5.5)
         with self.assertRaises(ValueError):
