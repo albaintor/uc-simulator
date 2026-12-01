@@ -90,7 +90,9 @@ class NumberEntity:
         if not isinstance(readable, bool):
             raise ValueError("Number entity readable option must be a boolean")
 
-        features = entity.get("features") or []
+        features = entity.get("features", [])
+        if features is None:
+            features = []
         if not isinstance(features, list):
             raise ValueError("Number entity features must be a list")
         if any(not isinstance(feature, str) for feature in features):
@@ -127,8 +129,11 @@ class NumberEntity:
             ),
             area=entity.get("area"),
         )
-        if entity.get("attributes"):
-            result.update_attributes(entity["attributes"])
+        attributes = entity.get("attributes")
+        if attributes is not None:
+            if not isinstance(attributes, dict):
+                raise ValueError("Number entity attributes must be an object")
+            result.update_attributes(attributes)
         return result
 
     @property
@@ -168,11 +173,16 @@ class NumberEntity:
         self.description = updated.description
         self.area = updated.area
         self.value, self.state = current_value, current_state
-        if entity.get("attributes"):
-            self.update_attributes(entity["attributes"])
+        attributes = entity.get("attributes")
+        if attributes is not None:
+            if not isinstance(attributes, dict):
+                raise ValueError("Number entity attributes must be an object")
+            self.update_attributes(attributes)
 
     def update_attributes(self, attributes: dict[str, Any]) -> None:
         """Apply number entity_change attributes, validating the UC state and value."""
+        if not isinstance(attributes, dict):
+            raise ValueError("Number entity attributes must be an object")
         state = attributes.get("state", self.state)
         if not isinstance(state, str) or state not in VALID_STATES:
             if "state" in attributes:
