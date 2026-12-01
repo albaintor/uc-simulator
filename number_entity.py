@@ -56,12 +56,16 @@ class NumberEntity:
         if not isinstance(entity_id, str) or not entity_id:
             raise ValueError("Number entity requires a non-empty entity_id")
 
-        options = entity.get("options") or {}
+        options = entity.get("options", {})
+        if options is None:
+            options = {}
         if not isinstance(options, dict):
             raise ValueError("Number entity options must be an object")
 
         device_class = entity.get("device_class")
-        if device_class is not None and device_class not in DEVICE_CLASS_UNITS:
+        if device_class is not None and (
+            not isinstance(device_class, str) or device_class not in DEVICE_CLASS_UNITS
+        ):
             raise ValueError(f"Unsupported number device class: {device_class}")
 
         minimum = _optional_number(options.get("min", 0), "min")
@@ -79,7 +83,7 @@ class NumberEntity:
                 raise ValueError(f"Number entity decimals must be an integer from 0 to {MAX_DECIMALS}")
 
         display_mode = options.get("display_mode", "auto")
-        if display_mode not in VALID_DISPLAY_MODES:
+        if not isinstance(display_mode, str) or display_mode not in VALID_DISPLAY_MODES:
             raise ValueError(f"Unsupported number display_mode: {display_mode}")
 
         readable = options.get("readable", True)
@@ -89,6 +93,8 @@ class NumberEntity:
         features = entity.get("features") or []
         if not isinstance(features, list):
             raise ValueError("Number entity features must be a list")
+        if any(not isinstance(feature, str) for feature in features):
+            raise ValueError("Number entity features must contain strings")
         unknown_features = set(features) - VALID_FEATURES
         if unknown_features:
             raise ValueError(f"Unsupported number entity features: {', '.join(sorted(unknown_features))}")
@@ -114,7 +120,11 @@ class NumberEntity:
             features=normalized_features,
             display_mode=display_mode,
             icon=entity.get("icon"),
-            description=_localized_name(entity.get("description")) if isinstance(entity.get("description"), dict) else entity.get("description"),
+            description=(
+                _localized_name(entity.get("description"))
+                if isinstance(entity.get("description"), dict)
+                else entity.get("description")
+            ),
             area=entity.get("area"),
         )
         if entity.get("attributes"):
@@ -221,7 +231,10 @@ def _finite_number(value: Any, field: str) -> float:
     """Convert a numeric value to a finite float, rejecting booleans and strings."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Number entity {field} must be numeric")
-    numeric = float(value)
+    try:
+        numeric = float(value)
+    except (OverflowError, ValueError) as ex:
+        raise ValueError(f"Number entity {field} must be finite") from ex
     if not math.isfinite(numeric):
         raise ValueError(f"Number entity {field} must be finite")
     return numeric
@@ -255,7 +268,7 @@ def build_number_command(
     """Build and validate an entity_command payload for a UC number entity."""
     if not isinstance(entity_id, str) or not entity_id:
         raise ValueError("Number command requires a non-empty entity_id")
-    if cmd_id not in {"set_value", "increment", "decrement"}:
+    if not isinstance(cmd_id, str) or cmd_id not in {"set_value", "increment", "decrement"}:
         raise ValueError(f"Unsupported number command: {cmd_id}")
 
     command: dict[str, Any] = {
