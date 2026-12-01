@@ -163,22 +163,32 @@ class NumberEntity:
 
     def update_attributes(self, attributes: dict[str, Any]) -> None:
         """Apply number entity_change attributes, validating the UC state and value."""
-        if "state" in attributes:
-            state = attributes["state"]
-            if state not in VALID_STATES:
+        state = attributes.get("state", self.state)
+        if not isinstance(state, str) or state not in VALID_STATES:
+            if "state" in attributes:
                 raise ValueError(f"Unsupported number entity state: {state}")
-            self.state = state
+        value = self.value
         if "value" in attributes and self.readable:
-            value = attributes["value"]
-            if value is None:
-                self.value = None
+            raw_value = attributes["value"]
+            if raw_value is None:
+                value = None
             else:
-                numeric_value = _finite_number(value, "value")
-                if self.minimum is not None and numeric_value < self.minimum:
-                    raise ValueError(f"Number entity value {numeric_value} is below minimum {self.minimum}")
-                if self.maximum is not None and numeric_value > self.maximum:
-                    raise ValueError(f"Number entity value {numeric_value} is above maximum {self.maximum}")
-                self.value = numeric_value
+                value = self._validated_value(raw_value)
+        self.state = state
+        self.value = value
+
+    def set_local_value(self, value: float | int) -> None:
+        """Update the displayed value after a successful command on a write-only entity."""
+        self.value = self._validated_value(value)
+
+    def _validated_value(self, value: Any) -> float:
+        """Validate a value against the entity's finite numeric range."""
+        numeric_value = _finite_number(value, "value")
+        if self.minimum is not None and numeric_value < self.minimum:
+            raise ValueError(f"Number entity value {numeric_value} is below minimum {self.minimum}")
+        if self.maximum is not None and numeric_value > self.maximum:
+            raise ValueError(f"Number entity value {numeric_value} is above maximum {self.maximum}")
+        return numeric_value
 
     def format_value(self) -> str:
         """Format the current value using configured or inferred precision."""
