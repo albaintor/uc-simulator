@@ -1057,6 +1057,21 @@ class RemoteInterface(tk.Tk):
             unit_label.grid(row=self._row, column=2, sticky="w")
             self._row += 1
 
+            metadata_label = ttk.Label(self._left_frame, text="", justify="left", anchor="w")
+            metadata_label.grid(row=self._row, column=0, columnspan=3, sticky="we")
+            self._row += 1
+            step_var = tk.StringVar()
+            step_label = ttk.Label(self._left_frame, text="Command step")
+            step_label.grid(row=self._row, column=0, sticky="w")
+            step_entry = ttk.Entry(self._left_frame, textvariable=step_var, width=10)
+            step_entry.grid(row=self._row, column=1, sticky="we")
+            duration_var = tk.StringVar()
+            duration_label = ttk.Label(self._left_frame, text="Duration (ms)")
+            duration_label.grid(row=self._row, column=2, sticky="w")
+            duration_entry = ttk.Entry(self._left_frame, textvariable=duration_var, width=10)
+            duration_entry.grid(row=self._row, column=3, sticky="we")
+            self._row += 1
+
             decrement_button = ttk.Button(
                 self._left_frame,
                 text=f"- {number.step:g}",
@@ -1077,7 +1092,7 @@ class RemoteInterface(tk.Tk):
             increment_button.grid(row=self._row, column=2, sticky="we")
             self._row += 1
             state_label = ttk.Label(self._left_frame, text="")
-            state_label.grid(row=self._row, column=0, columnspan=3, sticky="w")
+            state_label.grid(row=self._row, column=0, columnspan=4, sticky="w")
             self._row += 1
             value_entry.bind(
                 "<Return>",
@@ -1088,7 +1103,11 @@ class RemoteInterface(tk.Tk):
                 "value": value_var,
                 "entry": value_entry,
                 "unit": unit_label,
+                "metadata": metadata_label,
                 "state": state_label,
+                "step": step_var,
+                "duration": duration_var,
+                "duration_entry": duration_entry,
                 "decrement": decrement_button,
                 "set": set_button,
                 "increment": increment_button,
@@ -1097,9 +1116,17 @@ class RemoteInterface(tk.Tk):
 
         widgets["name"].configure(text=number.name)
         widgets["unit"].configure(text=number.unit)
+        widgets["metadata"].configure(
+            text=(
+                f"Class: {number.device_class or 'generic'} | Display: {number.display_mode} "
+                f"(effective: {number.effective_display_mode}) | Features: {', '.join(number.features)} "
+                f"| Readable: {number.readable}"
+            )
+        )
         widgets["state"].configure(text=number.state)
         widgets["decrement"].configure(text=f"- {number.step:g}")
         widgets["increment"].configure(text=f"+ {number.step:g}")
+        widgets["duration_entry"].configure(state="normal" if number.supports_transition else "disabled")
         if widgets["entry"].focus_get() is not widgets["entry"]:
             widgets["value"].set(number.format_value() if number.value is not None else "")
         self.update()
@@ -1117,24 +1144,38 @@ class RemoteInterface(tk.Tk):
 
         try:
             value = None
+            command_step = None
+            duration = None
             if cmd_id == "set_value":
                 raw_value = widgets["value"].get().strip()
                 if not raw_value:
                     raise ValueError("Enter a numeric value")
                 value = float(raw_value)
+                raw_duration = widgets["duration"].get().strip()
+                if raw_duration:
+                    if not number.supports_transition:
+                        raise ValueError("This number entity does not support transitions")
+                    duration = int(raw_duration)
+            else:
+                raw_step = widgets["step"].get().strip()
+                if raw_step:
+                    command_step = float(raw_step)
             command = build_number_command(
                 entity_id,
                 cmd_id,
                 value=value,
+                step=command_step,
+                duration=duration,
                 minimum=number.minimum,
                 maximum=number.maximum,
+                supports_transition=number.supports_transition,
             )
             next_value = None
             if not number.readable:
                 if cmd_id == "set_value":
                     next_value = value
                 elif number.value is not None:
-                    delta = number.step
+                    delta = command_step if command_step is not None else number.step
                     next_value = number.value + delta if cmd_id == "increment" else number.value - delta
                     if number.minimum is not None:
                         next_value = max(number.minimum, next_value)
@@ -1911,6 +1952,35 @@ class WorkerThread(threading.Thread):
         print_json(json=json.dumps(dump_msg))
         await self.update_attributes(updated_data)
 
+    async def entity_available(self, msg: dict[str, Any]) -> None:
+        """Handle a new or updated entity definition from the integration driver."""
+        entity = msg.get("msg_data") or {}
+        if entity.get("entity_type") != "number" or not entity.get("entity_id"):
+            return
+        entity_id = entity["entity_id"]
+        number = self._numbers.get(entity_id)
+        if number is None:
+            number = NumberEntity.from_definition(entity)
+            self._numbers[entity_id] = number
+            self._entities.append(entity)
+            if entity_id not in self._entity_ids:
+                self._entity_ids.append(entity_id)
+            self._interface._ui_queue.put(
+                lambda eid=entity_id, current=number: self._interface.set_number(eid, current)
+            )
+            if self._ws is not None:
+                await self._ws.subscribe_entities(self._entity_ids)
+            return
+
+        number.update_definition(entity)
+        for index, existing in enumerate(self._entities):
+            if existing.get("entity_id") == entity_id:
+                self._entities[index] = entity
+                break
+        self._interface._ui_queue.put(
+            lambda eid=entity_id, current=number: self._interface.set_number(eid, current)
+        )
+
     async def driver_setup_changed(self, msg: dict[str, Any]) -> None:
         _LOG.debug("Driver setup changed : %s", msg)
         print_json(json=json.dumps(msg))
@@ -1949,6 +2019,7 @@ class WorkerThread(threading.Thread):
         try:
             self._ws = RemoteWebsocket(self._loop)
             self._ws.subscribe_events("entity_change", self.entity_changed)
+            self._ws.subscribe_events("entity_available", self.entity_available)
             self._ws.subscribe_events("driver_setup_change", self.driver_setup_changed)
             await self._ws.websocket_connect()
             await asyncio.sleep(1)
