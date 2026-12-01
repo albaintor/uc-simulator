@@ -1129,7 +1129,8 @@ class RemoteInterface(tk.Tk):
             )
         )
         widgets["state"].configure(text=number.state)
-        if value_confirmed and widgets["pending"]:
+        pending_confirmed = value_confirmed and widgets["pending"]
+        if pending_confirmed:
             after_id = widgets["pending_after_id"]
             if after_id is not None:
                 self.after_cancel(after_id)
@@ -1138,7 +1139,7 @@ class RemoteInterface(tk.Tk):
         widgets["decrement"].configure(text=f"- {number.step:g}")
         widgets["increment"].configure(text=f"+ {number.step:g}")
         widgets["duration_entry"].configure(state="normal" if number.supports_transition else "disabled")
-        if value_confirmed or widgets["entry"].focus_get() is not widgets["entry"]:
+        if pending_confirmed or widgets["entry"].focus_get() is not widgets["entry"]:
             widgets["value"].set(number.format_value() if number.value is not None else "")
         self.update()
 
