@@ -1138,7 +1138,7 @@ class RemoteInterface(tk.Tk):
         widgets["decrement"].configure(text=f"- {number.step:g}")
         widgets["increment"].configure(text=f"+ {number.step:g}")
         widgets["duration_entry"].configure(state="normal" if number.supports_transition else "disabled")
-        if widgets["entry"].focus_get() is not widgets["entry"]:
+        if value_confirmed or widgets["entry"].focus_get() is not widgets["entry"]:
             widgets["value"].set(number.format_value() if number.value is not None else "")
         self.update()
 
