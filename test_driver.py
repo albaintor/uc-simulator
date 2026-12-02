@@ -618,11 +618,26 @@ class RemoteInterface(tk.Tk):
         self.maxsize(1920, 1080)
         self._row = 0
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
-        self._left_frame = ttk.Frame(self, width=300, height=600)
-        self._left_frame.pack(side="left", fill="both", padx=10, pady=5, expand=True)
+        left_panel = ttk.Frame(self, width=340, height=600)
+        left_panel.pack(side="left", fill="both", padx=10, pady=5, expand=True)
+        self._left_canvas = tk.Canvas(left_panel, highlightthickness=0)
+        left_scrollbar = ttk.Scrollbar(left_panel, orient="vertical", command=self._left_canvas.yview)
+        self._left_canvas.configure(yscrollcommand=left_scrollbar.set)
+        left_scrollbar.pack(side="right", fill="y")
+        self._left_canvas.pack(side="left", fill="both", expand=True)
+        self._left_frame = ttk.Frame(self._left_canvas)
+        self._left_canvas_window = self._left_canvas.create_window(
+            (0, 0), window=self._left_frame, anchor="nw"
+        )
+        self._left_frame.bind("<Configure>", self._update_left_scrollregion)
+        self._left_canvas.bind("<Configure>", self._resize_left_canvas_content)
+        self.bind_all("<MouseWheel>", self._scroll_left_panel)
+        self.bind_all("<Button-4>", self._scroll_left_panel)
+        self.bind_all("<Button-5>", self._scroll_left_panel)
         self._left_frame.grid_columnconfigure(0, weight=1)
         self._left_frame.grid_columnconfigure(1, weight=1)
         self._left_frame.grid_columnconfigure(2, weight=1)
+        self._left_frame.grid_columnconfigure(3, weight=1)
         self._right_frame = ttk.Frame(self, width=650, height=600)
         self._right_frame.pack(side="right", fill="both", padx=10, pady=5, expand=True)
         tool_bar2 = ttk.Frame(self._right_frame, width=650, height=80)
@@ -770,6 +785,25 @@ class RemoteInterface(tk.Tk):
         self._media_position_task: Future | None = None
         self._browsing_support = False
         self._media_search_support = False
+
+    def _update_left_scrollregion(self, event: tk.Event | None = None) -> None:
+        """Keep the left control panel's scrollable region sized to its contents."""
+        self._left_canvas.configure(scrollregion=self._left_canvas.bbox("all"))
+
+    def _resize_left_canvas_content(self, event: tk.Event) -> None:
+        """Keep the embedded control frame aligned with the canvas width."""
+        self._left_canvas.itemconfigure(self._left_canvas_window, width=event.width)
+
+    def _scroll_left_panel(self, event: tk.Event) -> str:
+        """Scroll the left panel with the mouse wheel."""
+        if getattr(event, "num", None) == 4:
+            direction = -1
+        elif getattr(event, "num", None) == 5:
+            direction = 1
+        else:
+            direction = -1 if event.delta > 0 else 1
+        self._left_canvas.yview_scroll(direction, "units")
+        return "break"
 
     @property
     def media_player_entity(self) -> dict[str, Any] | None:
