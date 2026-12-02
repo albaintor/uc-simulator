@@ -1063,6 +1063,32 @@ class RemoteInterface(tk.Tk):
             metadata_label = ttk.Label(self._left_frame, text="", justify="left", anchor="w")
             metadata_label.grid(row=self._row, column=0, columnspan=3, sticky="we")
             self._row += 1
+
+            display_label = ttk.Label(self._left_frame, text="Simulator display")
+            display_label.grid(row=self._row, column=0, sticky="w")
+            display_mode = ttk.Combobox(self._left_frame, state="readonly", width=12)
+            display_mode.set("Auto")
+            display_mode.bind(
+                "<<ComboboxSelected>>",
+                lambda event, eid=entity_id: self.number_display_mode_changed(event, eid),
+            )
+            display_mode.grid(row=self._row, column=1, sticky="we")
+            self._row += 1
+
+            slider = tk.Scale(
+                self._left_frame,
+                from_=number.minimum if number.minimum is not None else 0,
+                to=number.maximum if number.maximum is not None else 100,
+                resolution=number.step,
+                orient=tk.HORIZONTAL,
+                showvalue=True,
+                length=300,
+            )
+            slider.grid(row=self._row, column=0, columnspan=3, sticky="we")
+            slider.bind("<ButtonRelease-1>", lambda event, eid=entity_id: self.number_slider_released(eid))
+            slider_row = self._row
+            self._row += 1
+
             step_var = tk.StringVar()
             step_label = ttk.Label(self._left_frame, text="Command step")
             step_label.grid(row=self._row, column=0, sticky="w")
@@ -1093,6 +1119,7 @@ class RemoteInterface(tk.Tk):
                 command=lambda eid=entity_id: self.number_command(eid, "increment"),
             )
             increment_button.grid(row=self._row, column=2, sticky="we")
+            controls_row = self._row
             self._row += 1
             state_label = ttk.Label(self._left_frame, text="")
             state_label.grid(row=self._row, column=0, columnspan=4, sticky="w")
@@ -1116,6 +1143,10 @@ class RemoteInterface(tk.Tk):
                 "decrement": decrement_button,
                 "set": set_button,
                 "increment": increment_button,
+                "display_mode": display_mode,
+                "slider": slider,
+                "slider_row": slider_row,
+                "controls_row": controls_row,
             }
             self._numbers[entity_id] = widgets
 
@@ -1123,11 +1154,25 @@ class RemoteInterface(tk.Tk):
         widgets["unit"].configure(text=number.unit)
         widgets["metadata"].configure(
             text=(
-                f"Class: {number.device_class or 'generic'} | Display: {number.display_mode} "
-                f"(effective: {number.effective_display_mode}) | Features: {', '.join(number.features)} "
+                f"Class: {number.device_class or 'generic'} | Display hint: {number.display_mode} "
+                f"(UC default: {number.effective_display_mode}) | Features: {', '.join(number.features)} "
                 f"| Readable: {number.readable}"
             )
         )
+        bounded = number.minimum is not None and number.maximum is not None
+        display_values = ["Auto", "Slider", "Stepper"] if bounded else ["Auto", "Stepper"]
+        widgets["display_mode"]["values"] = display_values
+        if widgets["display_mode"].get() not in display_values:
+            widgets["display_mode"].set("Auto")
+        widgets["slider"].configure(
+            from_=number.minimum if number.minimum is not None else 0,
+            to=number.maximum if number.maximum is not None else 100,
+            resolution=number.step,
+            state="normal" if bounded and number.state == "ON" else "disabled",
+        )
+        if number.value is not None and widgets["slider"].focus_get() is not widgets["slider"]:
+            widgets["slider"].set(number.value)
+
         widgets["state"].configure(text=number.state)
         pending_confirmed = value_confirmed and widgets["pending"]
         if pending_confirmed:
@@ -1143,7 +1188,40 @@ class RemoteInterface(tk.Tk):
             widgets["duration"].set("")
         if pending_confirmed or widgets["entry"].focus_get() is not widgets["entry"]:
             widgets["value"].set(number.format_value() if number.value is not None else "")
+        self._apply_number_display_mode(entity_id, number)
         self.update()
+
+    def number_display_mode_changed(self, event: Any, entity_id: str) -> None:
+        """Apply a simulator-local Number presentation override."""
+        number = self._worker._numbers.get(entity_id) if self._worker else None
+        if number is not None:
+            self._apply_number_display_mode(entity_id, number)
+
+    def _apply_number_display_mode(self, entity_id: str, number: NumberEntity) -> None:
+        """Show the selected Number control without changing the driver definition."""
+        widgets = self._numbers[entity_id]
+        selected = widgets["display_mode"].get()
+        mode = number.effective_display_mode if selected == "Auto" else selected.lower()
+        if mode == "slider" and (number.minimum is None or number.maximum is None):
+            mode = "stepper"
+
+        if mode == "slider":
+            widgets["slider"].grid()
+            widgets["decrement"].grid_remove()
+            widgets["increment"].grid_remove()
+        else:
+            widgets["slider"].grid_remove()
+            widgets["decrement"].grid()
+            widgets["increment"].grid()
+        self.update()
+
+    def number_slider_released(self, entity_id: str) -> None:
+        """Send one set_value command after the user finishes dragging the slider."""
+        widgets = self._numbers.get(entity_id)
+        if widgets is None:
+            return
+        widgets["value"].set(str(float(widgets["slider"].get())))
+        self.number_command(entity_id, "set_value")
 
     def _start_number_pending(self, entity_id: str) -> None:
         """Start the Remote-like confirmation timeout for an optimistic set_value."""
