@@ -32,6 +32,8 @@ from typing import Any, Callable
 
 import aiohttp
 
+from number_entity import NumberEntity, build_number_command
+
 sys.path.insert(1, "src")
 import requests
 from aiohttp import ClientSession, ClientWebSocketResponse, WSMsgType
@@ -354,12 +356,14 @@ class RemoteWebsocket:
                         "climate",
                         "light",
                         "media_player",
+                        "number",
                         "remote",
                         "select",
                         "sensor",
                         "switch",
                         "ir_emitter",
                         "voice_assistant",
+                        "webview",
                     ],
                 }
             )
@@ -377,7 +381,7 @@ class RemoteWebsocket:
                         "device_name": "Remote 3",
                         "hostname": "Remote3-aabbccdd.local",
                         "model": "UCR3",
-                        "os": "2.8.3",
+                        "os": "2.14.0",
                         "ui": "0.69.1",
                     },
                 }
@@ -614,11 +618,26 @@ class RemoteInterface(tk.Tk):
         self.maxsize(1920, 1080)
         self._row = 0
         self._ui_queue: queue.Queue[Callable[[], None]] = queue.Queue()
-        self._left_frame = ttk.Frame(self, width=300, height=600)
-        self._left_frame.pack(side="left", fill="both", padx=10, pady=5, expand=True)
+        left_panel = ttk.Frame(self, width=340, height=600)
+        left_panel.pack(side="left", fill="both", padx=10, pady=5, expand=True)
+        self._left_canvas = tk.Canvas(left_panel, highlightthickness=0)
+        left_scrollbar = ttk.Scrollbar(left_panel, orient="vertical", command=self._left_canvas.yview)
+        self._left_canvas.configure(yscrollcommand=left_scrollbar.set)
+        left_scrollbar.pack(side="right", fill="y")
+        self._left_canvas.pack(side="left", fill="both", expand=True)
+        self._left_frame = ttk.Frame(self._left_canvas)
+        self._left_canvas_window = self._left_canvas.create_window(
+            (0, 0), window=self._left_frame, anchor="nw"
+        )
+        self._left_frame.bind("<Configure>", self._update_left_scrollregion)
+        self._left_canvas.bind("<Configure>", self._resize_left_canvas_content)
+        self.bind_all("<MouseWheel>", self._scroll_left_panel)
+        self.bind_all("<Button-4>", self._scroll_left_panel)
+        self.bind_all("<Button-5>", self._scroll_left_panel)
         self._left_frame.grid_columnconfigure(0, weight=1)
         self._left_frame.grid_columnconfigure(1, weight=1)
         self._left_frame.grid_columnconfigure(2, weight=1)
+        self._left_frame.grid_columnconfigure(3, weight=1)
         self._right_frame = ttk.Frame(self, width=650, height=600)
         self._right_frame.pack(side="right", fill="both", padx=10, pady=5, expand=True)
         tool_bar2 = ttk.Frame(self._right_frame, width=650, height=80)
@@ -751,6 +770,7 @@ class RemoteInterface(tk.Tk):
         self._row += 1
         self._sensors: dict[str, ttk.Label] = {}
         self._selectors: dict[str, ttk.Combobox] = {}
+        self._numbers: dict[str, dict[str, Any]] = {}
         self._info_label = ttk.Label(self._left_frame, text="")
         self._info_label.grid(row=self._row, column=0, columnspan=3)
         self._row += 1
@@ -765,6 +785,25 @@ class RemoteInterface(tk.Tk):
         self._media_position_task: Future | None = None
         self._browsing_support = False
         self._media_search_support = False
+
+    def _update_left_scrollregion(self, event: tk.Event | None = None) -> None:
+        """Keep the left control panel's scrollable region sized to its contents."""
+        self._left_canvas.configure(scrollregion=self._left_canvas.bbox("all"))
+
+    def _resize_left_canvas_content(self, event: tk.Event) -> None:
+        """Keep the embedded control frame aligned with the canvas width."""
+        self._left_canvas.itemconfigure(self._left_canvas_window, width=event.width)
+
+    def _scroll_left_panel(self, event: tk.Event) -> str:
+        """Scroll the left panel with the mouse wheel."""
+        if getattr(event, "num", None) == 4:
+            direction = -1
+        elif getattr(event, "num", None) == 5:
+            direction = 1
+        else:
+            direction = -1 if event.delta > 0 else 1
+        self._left_canvas.yview_scroll(direction, "units")
+        return "break"
 
     @property
     def media_player_entity(self) -> dict[str, Any] | None:
@@ -1039,6 +1078,306 @@ class RemoteInterface(tk.Tk):
         combo["values"] = selector.options
         combo.set(selector.current_option)
         self.update()
+
+    def set_number(
+        self, entity_id: str, number: NumberEntity, *, value_confirmed: bool = False
+    ) -> None:
+        """Create or refresh the simulator controls for a number entity."""
+        widgets = self._numbers.get(entity_id)
+        if widgets is None:
+            name_label = ttk.Label(self._left_frame, text=number.name, justify="left", anchor="w")
+            name_label.grid(row=self._row, column=0, sticky="we")
+            value_var = tk.StringVar()
+            value_entry = ttk.Entry(self._left_frame, textvariable=value_var, width=12)
+            value_entry.grid(row=self._row, column=1, sticky="we")
+            unit_label = ttk.Label(self._left_frame, text=number.unit)
+            unit_label.grid(row=self._row, column=2, sticky="w")
+            self._row += 1
+
+            metadata_label = ttk.Label(self._left_frame, text="", justify="left", anchor="w")
+            metadata_label.grid(row=self._row, column=0, columnspan=3, sticky="we")
+            self._row += 1
+
+            display_label = ttk.Label(self._left_frame, text="Simulator display")
+            display_label.grid(row=self._row, column=0, sticky="w")
+            display_mode = ttk.Combobox(self._left_frame, state="readonly", width=12)
+            display_mode.set("Auto")
+            display_mode.bind(
+                "<<ComboboxSelected>>",
+                lambda event, eid=entity_id: self.number_display_mode_changed(event, eid),
+            )
+            display_mode.grid(row=self._row, column=1, sticky="we")
+            self._row += 1
+
+            slider = tk.Scale(
+                self._left_frame,
+                from_=number.minimum if number.minimum is not None else 0,
+                to=number.maximum if number.maximum is not None else 100,
+                resolution=number.step,
+                orient=tk.HORIZONTAL,
+                showvalue=True,
+                length=300,
+            )
+            slider.grid(row=self._row, column=0, columnspan=3, sticky="we")
+            slider.bind("<ButtonRelease-1>", lambda event, eid=entity_id: self.number_slider_released(eid))
+            slider_row = self._row
+            self._row += 1
+
+            step_var = tk.StringVar()
+            step_label = ttk.Label(self._left_frame, text="Command step")
+            step_label.grid(row=self._row, column=0, sticky="w")
+            step_entry = ttk.Entry(self._left_frame, textvariable=step_var, width=10)
+            step_entry.grid(row=self._row, column=1, sticky="we")
+            duration_var = tk.StringVar()
+            duration_label = ttk.Label(self._left_frame, text="Duration (ms)")
+            duration_label.grid(row=self._row, column=2, sticky="w")
+            duration_entry = ttk.Entry(self._left_frame, textvariable=duration_var, width=10)
+            duration_entry.grid(row=self._row, column=3, sticky="we")
+            self._row += 1
+
+            decrement_button = ttk.Button(
+                self._left_frame,
+                text=f"- {number.step:g}",
+                command=lambda eid=entity_id: self.number_command(eid, "decrement"),
+            )
+            decrement_button.grid(row=self._row, column=0, sticky="we")
+            set_button = ttk.Button(
+                self._left_frame,
+                text="Set",
+                command=lambda eid=entity_id: self.number_command(eid, "set_value"),
+            )
+            set_button.grid(row=self._row, column=1, sticky="we")
+            increment_button = ttk.Button(
+                self._left_frame,
+                text=f"+ {number.step:g}",
+                command=lambda eid=entity_id: self.number_command(eid, "increment"),
+            )
+            increment_button.grid(row=self._row, column=2, sticky="we")
+            controls_row = self._row
+            self._row += 1
+            state_label = ttk.Label(self._left_frame, text="")
+            state_label.grid(row=self._row, column=0, columnspan=4, sticky="w")
+            self._row += 1
+            value_entry.bind(
+                "<Return>",
+                lambda event, eid=entity_id: self.number_command(eid, "set_value"),
+            )
+            widgets = {
+                "name": name_label,
+                "value": value_var,
+                "entry": value_entry,
+                "unit": unit_label,
+                "metadata": metadata_label,
+                "state": state_label,
+                "step": step_var,
+                "duration": duration_var,
+                "duration_entry": duration_entry,
+                "pending": False,
+                "pending_after_id": None,
+                "decrement": decrement_button,
+                "set": set_button,
+                "increment": increment_button,
+                "display_mode": display_mode,
+                "slider": slider,
+                "slider_row": slider_row,
+                "controls_row": controls_row,
+            }
+            self._numbers[entity_id] = widgets
+
+        widgets["name"].configure(text=number.name)
+        widgets["unit"].configure(text=number.unit)
+        widgets["metadata"].configure(
+            text=(
+                f"Class: {number.device_class or 'generic'} | Display hint: {number.display_mode} "
+                f"(UC default: {number.effective_display_mode}) | Features: {', '.join(number.features)} "
+                f"| Readable: {number.readable}"
+            )
+        )
+        bounded = number.minimum is not None and number.maximum is not None
+        display_values = ["Auto", "Slider", "Stepper"] if bounded else ["Auto", "Stepper"]
+        widgets["display_mode"]["values"] = display_values
+        if widgets["display_mode"].get() not in display_values:
+            widgets["display_mode"].set("Auto")
+        widgets["slider"].configure(
+            from_=number.minimum if number.minimum is not None else 0,
+            to=number.maximum if number.maximum is not None else 100,
+            resolution=number.step,
+            state="normal" if bounded and number.state == "ON" else "disabled",
+        )
+        if number.value is not None and widgets["slider"].focus_get() is not widgets["slider"]:
+            widgets["slider"].set(number.value)
+
+        widgets["state"].configure(text=number.state)
+        pending_confirmed = value_confirmed and widgets["pending"]
+        if pending_confirmed:
+            after_id = widgets["pending_after_id"]
+            if after_id is not None:
+                self.after_cancel(after_id)
+            widgets["pending"] = False
+            widgets["pending_after_id"] = None
+        widgets["decrement"].configure(text=f"- {number.step:g}")
+        widgets["increment"].configure(text=f"+ {number.step:g}")
+        widgets["duration_entry"].configure(state="normal" if number.supports_transition else "disabled")
+        if not number.supports_transition:
+            widgets["duration"].set("")
+        if pending_confirmed or widgets["entry"].focus_get() is not widgets["entry"]:
+            widgets["value"].set(number.format_value() if number.value is not None else "")
+        self._apply_number_display_mode(entity_id, number)
+        self.update()
+
+    def number_display_mode_changed(self, event: Any, entity_id: str) -> None:
+        """Apply a simulator-local Number presentation override."""
+        number = self._worker._numbers.get(entity_id) if self._worker else None
+        if number is not None:
+            self._apply_number_display_mode(entity_id, number)
+
+    def _apply_number_display_mode(self, entity_id: str, number: NumberEntity) -> None:
+        """Show the selected Number control without changing the driver definition."""
+        widgets = self._numbers[entity_id]
+        selected = widgets["display_mode"].get()
+        mode = number.effective_display_mode if selected == "Auto" else selected.lower()
+        if mode == "slider" and (number.minimum is None or number.maximum is None):
+            mode = "stepper"
+
+        if mode == "slider":
+            widgets["slider"].grid()
+            widgets["decrement"].grid_remove()
+            widgets["increment"].grid_remove()
+        else:
+            widgets["slider"].grid_remove()
+            widgets["decrement"].grid()
+            widgets["increment"].grid()
+        self.update()
+
+    def number_slider_released(self, entity_id: str) -> None:
+        """Send one set_value command after the user finishes dragging the slider."""
+        widgets = self._numbers.get(entity_id)
+        if widgets is None:
+            return
+        widgets["value"].set(str(float(widgets["slider"].get())))
+        self.number_command(entity_id, "set_value")
+
+    def _start_number_pending(self, entity_id: str) -> None:
+        """Start the Remote-like confirmation timeout for an optimistic set_value."""
+        widgets = self._numbers.get(entity_id)
+        if widgets is None:
+            return
+        after_id = widgets["pending_after_id"]
+        if after_id is not None:
+            self.after_cancel(after_id)
+        widgets["pending"] = True
+        widgets["pending_after_id"] = self.after(
+            3000, lambda eid=entity_id: self._expire_number_pending(eid)
+        )
+
+    def _expire_number_pending(self, entity_id: str) -> None:
+        """Revert an unconfirmed readable value after the Remote's confirmation window."""
+        widgets = self._numbers.get(entity_id)
+        number = self._worker._numbers.get(entity_id) if self._worker else None
+        if widgets is None or number is None or not widgets["pending"]:
+            return
+        widgets["pending"] = False
+        widgets["pending_after_id"] = None
+        widgets["value"].set(number.format_value() if number.value is not None else "")
+        self.update()
+
+    def _cancel_number_pending(self, entity_id: str) -> None:
+        """Cancel an optimistic value when the command is rejected."""
+        widgets = self._numbers.get(entity_id)
+        number = self._worker._numbers.get(entity_id) if self._worker else None
+        if widgets is None or not widgets["pending"]:
+            return
+        after_id = widgets["pending_after_id"]
+        if after_id is not None:
+            self.after_cancel(after_id)
+        widgets["pending"] = False
+        widgets["pending_after_id"] = None
+        if number is not None:
+            widgets["value"].set(number.format_value() if number.value is not None else "")
+        self.update()
+
+    def number_command(self, entity_id: str, cmd_id: str) -> None:
+        """Send a number entity command from the simulator UI."""
+        if self._worker is None:
+            _LOG.error("Number command requested without a worker")
+            return
+        number = self._worker._numbers.get(entity_id)
+        widgets = self._numbers.get(entity_id)
+        if number is None or widgets is None:
+            _LOG.error("Number entity %s is not available", entity_id)
+            return
+
+        try:
+            value = None
+            command_step = None
+            duration = None
+            if cmd_id == "set_value":
+                raw_value = widgets["value"].get().strip()
+                if not raw_value:
+                    raise ValueError("Enter a numeric value")
+                value = float(raw_value)
+                raw_duration = widgets["duration"].get().strip()
+                if raw_duration:
+                    if not number.supports_transition:
+                        raise ValueError("This number entity does not support transitions")
+                    duration = int(raw_duration)
+            else:
+                raw_step = widgets["step"].get().strip()
+                if raw_step:
+                    command_step = float(raw_step)
+            command = build_number_command(
+                entity_id,
+                cmd_id,
+                value=value,
+                step=command_step,
+                duration=duration,
+                minimum=number.minimum,
+                maximum=number.maximum,
+                supports_transition=number.supports_transition,
+            )
+            next_value = None
+            if not number.readable:
+                if cmd_id == "set_value":
+                    next_value = value
+                elif number.value is not None:
+                    delta = command_step if command_step is not None else number.step
+                    next_value = number.value + delta if cmd_id == "increment" else number.value - delta
+                    if number.minimum is not None:
+                        next_value = max(number.minimum, next_value)
+                    if number.maximum is not None:
+                        next_value = min(number.maximum, next_value)
+                    next_value = float(f"{next_value:.15g}")
+            optimistic_value = value if number.readable and cmd_id == "set_value" else None
+            if optimistic_value is not None:
+                self._start_number_pending(entity_id)
+            asyncio.run_coroutine_threadsafe(
+                self.send_number_command(command, number, next_value, optimistic_value),
+                self._worker._loop,
+            )
+        except (TypeError, ValueError) as ex:
+            self._info_label["text"] = str(ex)
+            self.update()
+        except Exception as ex:
+            _LOG.exception("Number command error %s", ex)
+
+    async def send_number_command(
+        self,
+        command: dict[str, Any],
+        number: NumberEntity,
+        next_value: float | None,
+        optimistic_value: float | None,
+    ) -> None:
+        """Send a number command and manage readable/write-only optimistic values."""
+        result = await self.send_command(command)
+        if result is None or result.get("code") != 200:
+            if optimistic_value is not None:
+                self._ui_queue.put(lambda eid=number.entity_id: self._cancel_number_pending(eid))
+            return
+        if not number.readable and next_value is not None:
+            number.set_local_value(next_value)
+            self._ui_queue.put(
+                lambda eid=number.entity_id, current=number: self.set_number(eid, current)
+            )
 
     def set_media_players(self, entity_names: list[str]) -> None:
         _LOG.debug("Setting media players list %s", entity_names)
@@ -1586,6 +1925,7 @@ class WorkerThread(threading.Thread):
         self._entity_ids: list[str] = []
         self._sensors: dict[str, dict[str, Any]] = {}
         self._selectors: dict[str, Selector] = {}
+        self._numbers: dict[str, NumberEntity] = {}
         self._entities: list[dict[str, Any]] = []
         self._attributes: dict[str, dict[str, Any]] = {}
         # self.start()
@@ -1724,6 +2064,17 @@ class WorkerThread(threading.Thread):
             )
             return
 
+        if updated_data.get("entity_type", "") == "number" and entity_id in self._numbers:
+            number = self._numbers[entity_id]
+            number.update_attributes(attributes)
+            value_confirmed = "value" in attributes and number.readable
+            self._interface._ui_queue.put(
+                lambda eid=entity_id, current=number, confirmed=value_confirmed: self._interface.set_number(
+                    eid, current, value_confirmed=confirmed
+                )
+            )
+            return
+
         if updated_data.get("entity_type", "") != "media_player":
             return
         # Find selected media entity and update only this one
@@ -1778,6 +2129,35 @@ class WorkerThread(threading.Thread):
         print_json(json=json.dumps(dump_msg))
         await self.update_attributes(updated_data)
 
+    async def entity_available(self, msg: dict[str, Any]) -> None:
+        """Handle a new or updated entity definition from the integration driver."""
+        entity = msg.get("msg_data") or {}
+        if entity.get("entity_type") != "number" or not entity.get("entity_id"):
+            return
+        entity_id = entity["entity_id"]
+        number = self._numbers.get(entity_id)
+        if number is None:
+            number = NumberEntity.from_definition(entity)
+            self._numbers[entity_id] = number
+            self._entities.append(entity)
+            if entity_id not in self._entity_ids:
+                self._entity_ids.append(entity_id)
+            self._interface._ui_queue.put(
+                lambda eid=entity_id, current=number: self._interface.set_number(eid, current)
+            )
+            if self._ws is not None:
+                await self._ws.subscribe_entities(self._entity_ids)
+            return
+
+        number.update_definition(entity)
+        for index, existing in enumerate(self._entities):
+            if existing.get("entity_id") == entity_id:
+                self._entities[index] = entity
+                break
+        self._interface._ui_queue.put(
+            lambda eid=entity_id, current=number: self._interface.set_number(eid, current)
+        )
+
     async def driver_setup_changed(self, msg: dict[str, Any]) -> None:
         _LOG.debug("Driver setup changed : %s", msg)
         print_json(json=json.dumps(msg))
@@ -1816,6 +2196,7 @@ class WorkerThread(threading.Thread):
         try:
             self._ws = RemoteWebsocket(self._loop)
             self._ws.subscribe_events("entity_change", self.entity_changed)
+            self._ws.subscribe_events("entity_available", self.entity_available)
             self._ws.subscribe_events("driver_setup_change", self.driver_setup_changed)
             await self._ws.websocket_connect()
             await asyncio.sleep(1)
@@ -1843,6 +2224,13 @@ class WorkerThread(threading.Thread):
                         name=get_locale(entity["name"]) if get_locale(entity["name"]) else entity_id,
                         current_option="",
                         options=[],
+                    )
+
+                if entity.get("entity_type", "") == "number":
+                    self._numbers[entity_id] = NumberEntity.from_definition(entity)
+                    number = self._numbers[entity_id]
+                    self._interface._ui_queue.put(
+                        lambda eid=entity_id, current=number: self._interface.set_number(eid, current)
                     )
 
             data = await self._ws.subscribe_entities(self._entity_ids)
