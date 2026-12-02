@@ -15,6 +15,7 @@ Number entity support follows the UC Number specification, including:
 - Numeric bounds, step size and decimal precision.
 - All documented Number device classes and default units.
 - `auto`, `slider` and `stepper` display-mode behavior.
+- A simulator-local display selector to switch between Auto, Slider and Stepper when bounds permit; slider release sends one `set_value` command.
 - Readable and write-only values.
 - Optional transition support and `set_value` duration.
 - Validation of entity definitions, state updates and command parameters.
